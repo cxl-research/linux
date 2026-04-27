@@ -1965,6 +1965,7 @@ vm_fault_t do_huge_pmd_numa_page(struct vm_fault *vmf)
 	pmd_t pmd, old_pmd;
 	bool writable = false;
 	int flags = 0;
+	int timestamps[2] = {0, 0};
 
 	vmf->ptl = pmd_lock(vma->vm_mm, vmf->pmd);
 	old_pmd = pmdp_get(vmf->pmd);
@@ -1992,7 +1993,7 @@ vm_fault_t do_huge_pmd_numa_page(struct vm_fault *vmf)
 	nid = folio_nid(folio);
 
 	target_nid = numa_migrate_check(folio, vmf, haddr, &flags, writable,
-					&last_cpupid);
+					&last_cpupid, timestamps);
 	if (target_nid == NUMA_NO_NODE)
 		goto out_map;
 	if (migrate_misplaced_folio_prepare(folio, vma, target_nid)) {

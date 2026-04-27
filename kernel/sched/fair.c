@@ -1446,6 +1446,14 @@ EXPORT_SYMBOL(sysctl_numa_balancing_scan_size);
 /* Scan @scan_size MB every @scan_period after an initial @scan_delay in ms */
 unsigned int sysctl_numa_balancing_scan_delay = 1000;
 
+unsigned int sysctl_numa_balancing_disable_migrate = 0;
+
+unsigned int numa_balancing_page_cnt_limit = 10;
+unsigned int sysctl_numa_balancing_page_promote_scale = 10;
+
+unsigned int sysctl_numa_balancing_reset_kswapd_failures = 0;
+unsigned int sysctl_numa_balancing_disable_pte = 0;
+
 /* The page with hint page fault latency < threshold in ms is considered hot */
 unsigned int sysctl_numa_balancing_hot_threshold = MSEC_PER_SEC;
 
@@ -1843,12 +1851,15 @@ static bool pgdat_free_space_enough(struct pglist_data *pgdat)
  * The smaller the hint page fault latency, the higher the possibility
  * for the page to be hot.
  */
-static int numa_hint_fault_latency(struct folio *folio)
+static int numa_hint_fault_latency(struct folio *folio, int *timestamps)
 {
 	int last_time, time;
 
 	time = jiffies_to_msecs(jiffies);
 	last_time = folio_xchg_access_time(folio, time);
+
+	timestamps[0] = last_time & PAGE_ACCESS_TIME_MASK;
+	timestamps[1] = time & PAGE_ACCESS_TIME_MASK;
 
 	return (time - last_time) & PAGE_ACCESS_TIME_MASK;
 }
@@ -1930,10 +1941,38 @@ static void numa_promotion_adjust_threshold(struct pglist_data *pgdat,
 	}
 }
 
-static bool can_migrate_colloid(int src_nid, int dst_nid)
+static bool can_migrate_colloid(struct task_struct *p, int src_nid, int dst_nid)
 {
 	if (sysctl_numa_balancing_mode & NUMA_BALANCING_COLLOID) {
 		if (READ_ONCE(colloid_local_lat_gt_remote)) {
+
+			if (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING) {
+				if (sysctl_numa_balancing_disable_migrate) {
+					return false;
+				}
+				if (sysctl_numa_balancing_page_promote_scale > numa_balancing_page_cnt_limit) {
+					return true;
+				}
+				if (p->numa_balancing_page_promote_cnt < sysctl_numa_balancing_page_promote_scale) {
+					p->numa_balancing_page_cnt += 1;
+					p->numa_balancing_page_promote_cnt += 1;
+					if (p->numa_balancing_page_cnt == numa_balancing_page_cnt_limit) {
+						p->numa_balancing_page_cnt = 0;
+						p->numa_balancing_page_promote_cnt = 0;
+					}
+					return true;
+				}
+				if (p->numa_balancing_page_cnt < numa_balancing_page_cnt_limit) {
+					p->numa_balancing_page_cnt += 1;
+					if (p->numa_balancing_page_cnt == numa_balancing_page_cnt_limit) {
+						p->numa_balancing_page_cnt = 0;
+						p->numa_balancing_page_promote_cnt = 0;
+					}
+					return false;
+				}
+				return false;
+			}
+
 			/* check for potential DRAM->CXL migration */
 			if (src_nid == READ_ONCE(colloid_nid_of_interest))
 				return true;
@@ -1948,7 +1987,7 @@ static bool can_migrate_colloid(int src_nid, int dst_nid)
 }
 
 bool should_numa_migrate_memory(struct task_struct *p, struct folio *folio,
-				int src_nid, int dst_cpu)
+				int src_nid, int dst_cpu, int *timestamps)
 {
 	struct numa_group *ng = deref_curr_numa_group(p);
 	int dst_nid = cpu_to_node(dst_cpu);
@@ -1982,12 +2021,12 @@ bool should_numa_migrate_memory(struct task_struct *p, struct folio *folio,
 			(20 - PAGE_SHIFT);
 		numa_promotion_adjust_threshold(pgdat, rate_limit, def_th);
 		th = pgdat->nbp_threshold ? : def_th;
-		latency = numa_hint_fault_latency(folio);
+		latency = numa_hint_fault_latency(folio, timestamps);
 		if (latency >= th)
 			return false;
 
 colloid_migrate_check:
-		return can_migrate_colloid(src_nid, dst_nid) && 
+		return can_migrate_colloid(p, src_nid, dst_nid) && 
 				!colloid_promotion_rate_limit(rate_limit, folio_nr_pages(folio));
 	}
 
@@ -3333,6 +3372,31 @@ static bool vma_is_accessed(struct mm_struct *mm, struct vm_area_struct *vma)
 
 #define VMA_PID_RESET_PERIOD (4 * sysctl_numa_balancing_scan_delay)
 
+unsigned int sysctl_numa_balancing_pte_scale = 16;
+unsigned int numa_balancing_pte_scale_max = 16;
+static unsigned long change_prot_numa_scale(struct vm_area_struct *vma,
+		    	unsigned long addr, unsigned long end, unsigned long *end_p)
+{
+	int nr_updated;
+	unsigned long end_n;
+	unsigned long size_n;
+	if (sysctl_numa_balancing_pte_scale >= numa_balancing_pte_scale_max) {
+		end_n = end;
+	} else {
+		if (end > addr) {
+			size_n = end - addr;
+			end_n = addr + (size_n / numa_balancing_pte_scale_max) * sysctl_numa_balancing_pte_scale;
+			end_n = ALIGN(end_n, HPAGE_SIZE);
+			*end_p = end_n;
+			if (end_n - addr < HPAGE_SIZE) {
+				return nr_updated;
+			}
+		}
+	}
+	nr_updated = change_prot_numa(vma, addr, end_n);
+	return nr_updated;
+}
+
 /*
  * The expensive part of numa migration is done from task_work context.
  * Triggered from task_tick_numa().
@@ -3345,6 +3409,7 @@ static void task_numa_work(struct callback_head *work)
 	u64 runtime = p->se.sum_exec_runtime;
 	struct vm_area_struct *vma;
 	unsigned long start, end;
+	unsigned long end_n;
 	unsigned long nr_pte_updates = 0;
 	long pages, virtpages;
 	struct vma_iterator vmi;
@@ -3518,7 +3583,11 @@ retry_pids:
 			start = max(start, vma->vm_start);
 			end = ALIGN(start + (pages << PAGE_SHIFT), HPAGE_SIZE);
 			end = min(end, vma->vm_end);
-			nr_pte_updates = change_prot_numa(vma, start, end);
+			// nr_pte_updates = change_prot_numa(vma, start, end);
+			end_n = end;
+			if (sysctl_numa_balancing_disable_pte == 0) {
+				nr_pte_updates = change_prot_numa_scale(vma, start, end, &end_n);
+			}
 
 			/*
 			 * Try to scan sysctl_numa_balancing_size worth of
@@ -3529,8 +3598,8 @@ retry_pids:
 			 * areas faster.
 			 */
 			if (nr_pte_updates)
-				pages -= (end - start) >> PAGE_SHIFT;
-			virtpages -= (end - start) >> PAGE_SHIFT;
+				pages -= (end_n - start) >> PAGE_SHIFT;
+			virtpages -= (end_n - start) >> PAGE_SHIFT;
 
 			start = end;
 			if (pages <= 0 || virtpages <= 0)

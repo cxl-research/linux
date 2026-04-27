@@ -1363,6 +1363,9 @@ struct task_struct {
 	unsigned long			numa_faults_locality[3];
 
 	unsigned long			numa_pages_migrated;
+
+	unsigned long 		numa_balancing_page_cnt;
+	unsigned long			numa_balancing_page_promote_cnt;
 #endif /* CONFIG_NUMA_BALANCING */
 
 #ifdef CONFIG_RSEQ

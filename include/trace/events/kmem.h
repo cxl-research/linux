@@ -409,6 +409,36 @@ TRACE_EVENT(rss_stat,
 		__print_symbolic(__entry->member, TRACE_MM_PAGES),
 		__entry->size)
 	);
+
+TRACE_EVENT(do_numa_page,
+
+	TP_PROTO(int pid, unsigned long address, int unmap_time, int access_time, bool success),
+
+	TP_ARGS(pid, address, unmap_time, access_time, success),
+
+	TP_STRUCT__entry(
+		__field(int, pid)
+		__field(unsigned long, address)
+		__field(int, unmap_time)
+		__field(int, access_time)
+		__field(bool, success)
+	),
+
+	TP_fast_assign(
+		__entry->pid = pid;
+		__entry->address = address;
+		__entry->unmap_time = unmap_time;
+		__entry->access_time = access_time;
+		__entry->success = success;
+	),
+
+	TP_printk("pid=%d address=0x%lx unmap_time=%d access_time=%d success=%d",
+		__entry->pid,
+		__entry->address,
+		__entry->unmap_time,
+		__entry->access_time,
+		__entry->success)
+);
 #endif /* _TRACE_KMEM_H */
 
 /* This part must be outside protection */

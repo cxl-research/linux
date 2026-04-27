@@ -2744,7 +2744,7 @@ static void sp_free(struct sp_node *n)
  * policy, or a suitable node ID to allocate a replacement folio from.
  */
 int mpol_misplaced(struct folio *folio, struct vm_fault *vmf,
-		   unsigned long addr)
+		   unsigned long addr, int *timestamps)
 {
 	struct mempolicy *pol;
 	pgoff_t ilx;
@@ -2838,7 +2838,7 @@ colloid_check:
 			polnid = next_demotion_node(curnid);
 
 		if (!should_numa_migrate_memory(current, folio, curnid,
-						thiscpu))
+						thiscpu, timestamps))
 			goto out;
 	}
 

@@ -5469,7 +5469,7 @@ static vm_fault_t do_fault(struct vm_fault *vmf)
 
 int numa_migrate_check(struct folio *folio, struct vm_fault *vmf,
 		      unsigned long addr, int *flags,
-		      bool writable, int *last_cpupid)
+		      bool writable, int *last_cpupid, int *timestamps)
 {
 	struct vm_area_struct *vma = vmf->vma;
 
@@ -5511,7 +5511,7 @@ int numa_migrate_check(struct folio *folio, struct vm_fault *vmf,
 		*flags |= TNF_FAULT_LOCAL;
 	}
 
-	return mpol_misplaced(folio, vmf, addr);
+	return mpol_misplaced(folio, vmf, addr, timestamps);
 }
 
 static void numa_rebuild_single_mapping(struct vm_fault *vmf, struct vm_area_struct *vma,
@@ -5579,6 +5579,9 @@ static vm_fault_t do_numa_page(struct vm_fault *vmf)
 	int target_nid;
 	pte_t pte, old_pte;
 	int flags = 0, nr_pages;
+	int timestamps[2] = {0, 0};
+	int pid = vma->vm_mm->owner->pid;
+	int success = 1;
 
 	/*
 	 * The pte cannot be used safely until we verify, while holding the page
@@ -5612,10 +5615,16 @@ static vm_fault_t do_numa_page(struct vm_fault *vmf)
 	nr_pages = folio_nr_pages(folio);
 
 	target_nid = numa_migrate_check(folio, vmf, vmf->address, &flags,
-					writable, &last_cpupid);
+					writable, &last_cpupid, timestamps);
 	if (target_nid == NUMA_NO_NODE)
 		goto out_map;
+
+	if (nid == numa_node_id() && target_nid != NUMA_NO_NODE)
+		success = 2; /* 2: DRAM -> CXL */
+
 	if (migrate_misplaced_folio_prepare(folio, vma, target_nid)) {
+		trace_do_numa_page(pid, vmf->real_address,
+					 	timestamps[0], timestamps[1], 0);
 		flags |= TNF_MIGRATE_FAIL;
 		goto out_map;
 	}
@@ -5628,10 +5637,14 @@ static vm_fault_t do_numa_page(struct vm_fault *vmf)
 	if (!migrate_misplaced_folio(folio, vma, target_nid)) {
 		nid = target_nid;
 		flags |= TNF_MIGRATED;
+		trace_do_numa_page(pid, vmf->real_address, 
+				timestamps[0], timestamps[1], success);
 		task_numa_fault(last_cpupid, nid, nr_pages, flags);
 		return 0;
 	}
 
+	trace_do_numa_page(pid, vmf->real_address,
+					 	timestamps[0], timestamps[1], 0);
 	flags |= TNF_MIGRATE_FAIL;
 	vmf->pte = pte_offset_map_lock(vma->vm_mm, vmf->pmd,
 				       vmf->address, &vmf->ptl);
