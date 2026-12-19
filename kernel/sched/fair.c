@@ -2071,7 +2071,7 @@ colloid_migrate_check:
 	 * This quadric squishes small probabilities, making it less likely we
 	 * act on an unlikely task<->page relation.
 	 */
-	if (!cpupid_pid_unset(last_cpupid) &&
+	if (!cpupid_pid_unset(last_cpupid) && cpupid_valid(last_cpupid) &&
 				cpupid_to_nid(last_cpupid) != dst_nid)
 		return false;
 
@@ -3262,6 +3262,15 @@ void task_numa_fault(int last_cpupid, int mem_node, int pages, int flags)
 	    (sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING ||
 	     !cpupid_valid(last_cpupid)))
 		return;
+
+	/*
+	 * Colloid: a toptier folio's _last_cpupid holds an access time while its node is
+	 * colloid_nid_of_interest (see folio_use_access_time()). Read back after that changes, it
+	 * is not a cpupid, and its CPU field can exceed nr_cpu_ids (oops in task_numa_group()).
+	 * Treat such a value as no previous accessor.
+	 */
+	if (!cpupid_valid(last_cpupid))
+		last_cpupid = (-1 & LAST_CPUPID_MASK);
 
 	/* Allocate buffer to track faults on a per-node basis */
 	if (unlikely(!p->numa_faults)) {
