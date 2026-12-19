@@ -1966,6 +1966,9 @@ bool should_numa_migrate_memory(struct task_struct *p, struct folio *folio,
 		unsigned int latency, th, def_th;
 
 		pgdat = NODE_DATA(dst_nid);
+		/* Task 08: set before the CXL->DRAM fast path below, which jumps past the original
+		 * assignment and otherwise hands colloid_promotion_rate_limit() an uninitialized value. */
+		rate_limit = sysctl_numa_balancing_promote_rate_limit << (20 - PAGE_SHIFT);
 		/* in case of CXL->DRAM migration, if there is enough space
 		 * in DRAM, skip the hot threshold check.
 		 */
