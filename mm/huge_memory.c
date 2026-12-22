@@ -49,6 +49,8 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/thp.h>
 
+extern int colloid_nid_of_interest;
+
 /*
  * By default, transparent hugepage support is disabled in order to avoid
  * risking an increased memory footprint for applications that are not
@@ -2346,10 +2348,14 @@ int change_huge_pmd(struct mmu_gather *tlb, struct vm_area_struct *vma,
 		toptier = node_is_toptier(folio_nid(folio));
 		/*
 		 * Skip scanning top tier node if normal numa
-		 * balancing is disabled
+		 * balancing is disabled, unless Colloid is enabled and
+		 * the folio is on nid_of_interest (as change_pte_range())
 		 */
-		if (!(sysctl_numa_balancing_mode & NUMA_BALANCING_NORMAL) &&
-		    toptier)
+		if (toptier &&
+		    !(sysctl_numa_balancing_mode & NUMA_BALANCING_NORMAL) &&
+		    !((sysctl_numa_balancing_mode & NUMA_BALANCING_MEMORY_TIERING) &&
+		      (sysctl_numa_balancing_mode & NUMA_BALANCING_COLLOID) &&
+		      folio_nid(folio) == READ_ONCE(colloid_nid_of_interest)))
 			goto unlock;
 
 		if (folio_use_access_time(folio))
